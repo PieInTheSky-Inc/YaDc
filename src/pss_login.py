@@ -1,18 +1,12 @@
 import hashlib
-import json
-import random
 import uuid
 from asyncio import Lock
 from datetime import datetime, timedelta
-from typing import List, Optional
 
-import aiohttp
 import pssapi
 
 from . import database as db
-from . import pss_core as core
 from . import settings, utils
-
 
 # ---------- Constants & Internals ----------
 
@@ -34,22 +28,20 @@ class LoginError(Exception):
     Raised, when an error occurs during login.
     """
 
-    pass
-
 
 class DeviceInUseError(LoginError):
     """
     Raised, when a device belongs to a real account.
     """
 
-    pass
-
 
 # ---------- Classes ----------
 
 
 class Device:
-    def __init__(self, device_key: str, can_login_until: datetime = None, device_type: str = None) -> None:
+    def __init__(
+        self, device_key: str, can_login_until: datetime = None, device_type: str = None
+    ) -> None:
         self.__key: str = device_key
         self.__checksum: str = None
         self.__last_login: datetime = None
@@ -73,7 +65,10 @@ class Device:
         if self.__can_login_until is None:
             return True
         utc_now = utils.get_utc_now()
-        if self.__can_login_until <= utc_now and self.__can_login_until.date == utc_now.date:
+        if (
+            self.__can_login_until <= utc_now
+            and self.__can_login_until.date == utc_now.date
+        ):
             return False
         return True
 
@@ -110,7 +105,10 @@ class Device:
             return True
 
     async def __login(self) -> None:
-        user_login = await PSSAPI_CLIENT.device_login(self.key, settings.DEVICE_LOGIN_CHECKSUM_KEY)
+        user_login = await PSSAPI_CLIENT.device_login(
+            self.key, settings.DEVICE_LOGIN_CHECKSUM_KEY
+        )
+        print(f"Logging in: {self.key}")
 
         if not user_login or not user_login.user:
             error_message = dict(user_login).get("errorMessage")
@@ -126,7 +124,8 @@ class Device:
 
         self.__user = dict(user_login.user)
         self.__access_token = user_login.access_token
-        self.__set_can_login_until(utils.get_utc_now())
+        self.__last_login = utils.get_utc_now()
+        self.__set_can_login_until(self.__last_login)
         self.__set_access_token_expiry()
 
     def __set_access_token_expiry(self) -> None:
@@ -137,15 +136,18 @@ class Device:
 
     def __set_can_login_until(self, last_login: datetime) -> None:
         if not self.__can_login_until or last_login > self.__can_login_until:
-            next_day = utils.datetime.get_next_day(self.__can_login_until) - utils.datetime.ONE_SECOND
+            next_day = (
+                utils.datetime.get_next_day(self.__can_login_until)
+                - utils.datetime.ONE_SECOND
+            )
             login_until = last_login + utils.datetime.FIFTEEN_HOURS
             self.__can_login_until = min(login_until, next_day)
             self.__can_login_until_changed = True
 
 
 class DeviceCollection:
-    def __init__(self, devices: List[Device] = None) -> None:
-        self.__devices: List[Device] = devices or []
+    def __init__(self, devices: list[Device] = None) -> None:
+        self.__devices: list[Device] = devices or []
         self.__position: int = None
         self.__fix_position()
         self.__token_lock: Lock = Lock()
@@ -164,7 +166,7 @@ class DeviceCollection:
             return self.__devices[self.__position]
 
     @property
-    def devices(self) -> List[Device]:
+    def devices(self) -> list[Device]:
         return list(self.__devices)
 
     async def add_device(self, device: Device) -> None:
@@ -175,7 +177,7 @@ class DeviceCollection:
         self.__devices.append(device)
         self.select_device_by_key(device.key)
 
-    async def add_devices(self, devices: List[Device]) -> None:
+    async def add_devices(self, devices: list[Device]) -> None:
         for device in devices:
             await self.add_device(device)
 
@@ -203,10 +205,14 @@ class DeviceCollection:
         for existing_device in self.__devices:
             if existing_device.key == device_key:
                 await _db_try_delete_device(existing_device)
-                self.__devices = [device for device in self.__devices if device.key != device_key]
+                self.__devices = [
+                    device for device in self.__devices if device.key != device_key
+                ]
                 self.__fix_position()
                 return
-        raise Exception("Cannot remove device. A device with the specified key does not exist!")
+        raise Exception(
+            "Cannot remove device. A device with the specified key does not exist!"
+        )
 
     def select_device_by_key(self, device_key: str) -> Device:
         if self.count == 0:
@@ -236,12 +242,19 @@ class DeviceCollection:
                 except DeviceInUseError:
                     await self.remove_device(current_device)
                 except Exception as err:
-                    print(f"[DeviceCollection.get_access_token] Could not log in:\n{err}")
+                    print(
+                        f"[DeviceCollection.get_access_token] Could not log in:\n{err}"
+                    )
                     self.__select_next()
                 current_device = self.current
             if result is None:
-                raise LoginError("Cannot get access token. No device has been able to retrieve one!")
-            if current_device is not None and current_can_login_until != current_device.can_login_until:
+                raise LoginError(
+                    "Cannot get access token. No device has been able to retrieve one!"
+                )
+            if (
+                current_device is not None
+                and current_can_login_until != current_device.can_login_until
+            ):
                 await _db_try_update_device(current_device)
             return result
 
@@ -267,16 +280,20 @@ def _create_device_key() -> str:
     return str(uuid.uuid4())
 
 
-def _create_device_checksum(device_key: str, device_type: str, client_datetime: str) -> str:
-    result = hashlib.md5(f"{device_key}{client_datetime}{device_type}{settings.DEVICE_LOGIN_CHECKSUM_KEY}".encode("utf-8")).hexdigest()
+def _create_device_checksum(
+    device_key: str, device_type: str, client_datetime: str
+) -> str:
+    result = hashlib.md5(
+        f"{device_key}{client_datetime}{device_type}{settings.DEVICE_LOGIN_CHECKSUM_KEY}".encode()
+    ).hexdigest()
     return result
 
 
 # ---------- DB ----------
 
 
-async def _db_get_device(device_key: str) -> Optional[Device]:
-    query = f"SELECT key FROM devices WHERE key = $1"
+async def _db_get_device(device_key: str) -> Device | None:
+    query = "SELECT key FROM devices WHERE key = $1"
     rows = await db.fetchall(query, [device_key])
     if rows:
         row = rows[0]
@@ -286,8 +303,8 @@ async def _db_get_device(device_key: str) -> Optional[Device]:
     return result
 
 
-async def _db_get_devices() -> List[Device]:
-    query = f"SELECT key FROM devices;"
+async def _db_get_devices() -> list[Device]:
+    query = "SELECT key FROM devices;"
     rows = await db.fetchall(query)
     if rows:
         result = [Device(*row) for row in rows]
@@ -297,13 +314,15 @@ async def _db_get_devices() -> List[Device]:
 
 
 async def _db_try_create_device(device: Device) -> bool:
-    query = f"INSERT INTO devices VALUES ($1, $2, $3)"
-    success = await db.try_execute(query, [device.key, device.checksum, device.can_login_until])
+    query = "INSERT INTO devices VALUES ($1, $2, $3)"
+    success = await db.try_execute(
+        query, [device.key, device.checksum, device.can_login_until]
+    )
     return success
 
 
 async def _db_try_delete_device(device: Device) -> bool:
-    query = f"DELETE FROM devices WHERE key = $1"
+    query = "DELETE FROM devices WHERE key = $1"
     success = await db.try_execute(query, [device.key])
     return success
 
@@ -318,7 +337,7 @@ async def _db_try_store_device(device: Device) -> bool:
 
 
 async def _db_try_update_device(device: Device) -> bool:
-    query = f"UPDATE devices SET (key, loginuntil) = ($1, $2) WHERE key = $1"
+    query = "UPDATE devices SET (key, loginuntil) = ($1, $2) WHERE key = $1"
     success = await db.try_execute(query, [device.key, device.can_login_until])
     return success
 
